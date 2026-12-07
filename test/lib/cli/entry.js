@@ -5,7 +5,7 @@ const { load: loadMockNpm } = require('../../fixtures/mock-npm.js')
 const tmock = require('../../fixtures/tmock.js')
 const validateEngines = require('../../../lib/cli/validate-engines.js')
 
-const cliMock = async (t, opts) => {
+const cliMock = async (t, { updateNotifier, ...opts } = {}) => {
   let exitHandlerArgs = null
   let npm = null
 
@@ -24,6 +24,7 @@ const cliMock = async (t, opts) => {
         npm = _npm
       }
     },
+    ...(updateNotifier ? { '{LIB}/cli/update-notifier.js': updateNotifier } : {}),
   })
 
   return {
@@ -150,6 +151,31 @@ t.test('unsupported node version', async t => {
   )
 })
 
+t.test('prerelease node versions', async t => {
+  for (const [version, supported] of [
+    ['v27.0.0-alpha.0.0.0', true],
+    ['v28.0.0-alpha.0.0.0', true],
+    ['v27.0.0-rc.0', true],
+    ['v26.0.0-alpha.0', false],
+    ['v23.0.0-alpha.0', false],
+  ]) {
+    await t.test(version, async t => {
+      const { cli, logs } = await cliMock(t, {
+        globals: {
+          'process.argv': ['node', 'npm', '--version'],
+          'process.version': version,
+        },
+      })
+      await cli(process)
+      if (supported) {
+        t.strictSame(logs.warn, [])
+      } else {
+        t.match(logs.warn[0], `does not support Node.js ${version}.`)
+      }
+    })
+  }
+})
+
 t.test('non-ascii dash', async t => {
   const { cli, logs } = await cliMock(t, {
     globals: {
@@ -172,4 +198,31 @@ t.test('exit early for --version', async t => {
   await cli(process)
   t.strictSame(readdirSync(cache), [], 'nothing created in cache')
   t.equal(outputs[0], Npm.version)
+})
+
+t.test('sets npm.updateNotification when the notifier finds one', async t => {
+  const notification = 'you should update npm!'
+  const { cli, exitHandlerNpm } = await cliMock(t, {
+    globals: {
+      'process.argv': ['node', 'npm', 'root'],
+    },
+    updateNotifier: async () => notification,
+  })
+  await cli(process)
+  // the notifier is intentionally not awaited by entry.js, so flush the
+  // microtask/macrotask queues to let its fire-and-forget `.then()` settle
+  await new Promise((resolve) => setImmediate(resolve))
+  t.equal(exitHandlerNpm().updateNotification, notification)
+})
+
+t.test('does not set npm.updateNotification when the notifier finds nothing', async t => {
+  const { cli, exitHandlerNpm } = await cliMock(t, {
+    globals: {
+      'process.argv': ['node', 'npm', 'root'],
+    },
+    updateNotifier: async () => null,
+  })
+  await cli(process)
+  await new Promise((resolve) => setImmediate(resolve))
+  t.equal(exitHandlerNpm().updateNotification, null)
 })
